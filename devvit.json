@@ -103,6 +103,12 @@
         "label": "Usernames that are always exempt",
         "helpText": "Comma-separated, without u/. Example: alice, bob",
         "defaultValue": ""
+      },
+      "crowdControlCommand": {
+        "type": "boolean",
+        "label": "Let a post's author turn on Crowd Control with !crowdcontrol",
+        "helpText": "When the author of a post comments !crowdcontrol on it, Crowd Control on that post is set to Strict.",
+        "defaultValue": true
       }
     }
   },

@@ -22,6 +22,7 @@ import {
   durationError,
   parseConfig,
   processComment,
+  processCrowdControlCommand,
   processCommentDelete,
   processModAction,
   type Store,
@@ -98,6 +99,10 @@ const deps: Deps = {
     }
   },
   banUser: (request) => reddit.banUser(request),
+  strictCrowdControl: async (postId) => {
+    const post = await reddit.getPostById(postId as `t3_${string}`);
+    await post.updateCrowdControlLevel('STRICT');
+  },
 };
 
 const app = express();
@@ -123,9 +128,28 @@ async function checkComment(body: OnCommentCreateRequest | OnCommentUpdateReques
   }
 }
 
+/** Lets a post's author make Crowd Control strict on it by commenting "!crowdcontrol". */
+async function crowdControlCommand(body: OnCommentCreateRequest): Promise<void> {
+  const { comment, author, post } = body;
+  try {
+    await processCrowdControlCommand(
+      {
+        postId: post?.id || comment?.postId || '',
+        commentBody: comment?.body ?? '',
+        commentAuthorId: author?.id || comment?.author || '',
+        postAuthorId: post?.authorId ?? '',
+      },
+      deps
+    );
+  } catch (error) {
+    log(`error handling a command in comment ${comment?.id ?? '(unknown)'}: ${String(error)}`);
+  }
+}
+
 app.post<unknown, TriggerResponse, OnCommentCreateRequest>(
   '/internal/triggers/comment-create',
   async (req, res) => {
+    await crowdControlCommand(req.body);
     await checkComment(req.body, false);
     res.json({});
   }

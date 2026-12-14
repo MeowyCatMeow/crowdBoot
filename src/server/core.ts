@@ -29,6 +29,8 @@ export type Config = {
   exemptApproved: boolean;
   /** Lower-cased usernames. */
   exemptUsers: Set<string>;
+  /** Whether a post's author may comment "!crowdcontrol" to make Crowd Control strict on it. */
+  crowdControlCommand: boolean;
 };
 
 export const DEFAULT_BAN_MESSAGE =
@@ -44,6 +46,7 @@ export const DEFAULT_CONFIG: Config = {
   banMessage: DEFAULT_BAN_MESSAGE,
   exemptApproved: true,
   exemptUsers: new Set(),
+  crowdControlCommand: true,
 };
 
 /** Reddit's limit for a ban length, in days. */
@@ -101,6 +104,7 @@ export function parseConfig(raw: RawSettings): Config {
         .map((name) => name.replace(/^\/?u\//i, '').toLowerCase())
         .filter(Boolean)
     ),
+    crowdControlCommand: asBoolean(raw.crowdControlCommand, d.crowdControlCommand),
   };
 }
 
@@ -227,6 +231,8 @@ export type Deps = {
   /** How the comment stands now: hidden from readers, and why moderators have reported it. */
   commentState(commentId: string): Promise<{ hidden: boolean; reportReasons: string[] }>;
   banUser(request: BanRequest): Promise<void>;
+  /** Sets the post's Crowd Control to its strictest level. */
+  strictCrowdControl(postId: string): Promise<void>;
   /** The app's own account name, so it never acts on itself. */
   appUsername?: string | undefined;
   /** The current time in milliseconds. Defaults to the real clock. */
@@ -454,6 +460,43 @@ export async function processModAction(
   }
 
   return undefined;
+}
+
+/** The comment a post's author writes to make Crowd Control strict on their post. */
+export const CROWD_CONTROL_COMMAND = '!crowdcontrol';
+
+export type CrowdControlEvent = {
+  postId: string;
+  commentBody: string;
+  /** Account IDs, with or without their "t2_" prefix. */
+  commentAuthorId: string;
+  postAuthorId: string;
+};
+
+/** Account IDs arrive both with and without Reddit's "t2_" prefix. */
+const accountId = (id: string): string => id.replace(/^t2_/, '');
+
+/**
+ * A comment that is exactly "!crowdcontrol", written by the post's author
+ * (OP), sets Crowd Control on that post to Strict, Reddit's highest level.
+ * Anyone else's "!crowdcontrol" is ignored. Returns true when it was set.
+ */
+export async function processCrowdControlCommand(
+  event: CrowdControlEvent,
+  deps: Pick<Deps, 'getConfig' | 'strictCrowdControl' | 'log'>
+): Promise<boolean> {
+  if (event.commentBody.trim().toLowerCase() !== CROWD_CONTROL_COMMAND) return false;
+  const op = accountId(event.postAuthorId);
+  if (!event.postId || !op || accountId(event.commentAuthorId) !== op) return false;
+  if (!(await deps.getConfig()).crowdControlCommand) return false;
+  try {
+    await deps.strictCrowdControl(event.postId);
+    deps.log(`the author of post ${event.postId} set its Crowd Control to Strict`);
+    return true;
+  } catch (error) {
+    deps.log(`FAILED to set Crowd Control on post ${event.postId}: ${String(error)}`);
+    return false;
+  }
 }
 
 export type CommentDeleteEvent = {

@@ -11,6 +11,7 @@ import {
   type ModActionDeps,
   parseConfig,
   processComment,
+  processCrowdControlCommand,
   processCommentDelete,
   processModAction,
   type Store,
@@ -40,6 +41,7 @@ function fake(karma: Karma, overrides: Partial<Config> = {}, extra: Partial<Deps
   const removed: string[] = [];
   const filtered: string[] = [];
   const reported: string[] = [];
+  const crowdControlled: string[] = [];
   const bans: BanRequest[] = [];
   const logs: string[] = [];
   const store = memoryStore();
@@ -84,12 +86,13 @@ function fake(karma: Karma, overrides: Partial<Config> = {}, extra: Partial<Deps
     removeComment: async (id) => void removed.push(id),
     commentState: async () => ({ hidden: false, reportReasons: [] }),
     banUser: async (request) => void bans.push(request),
+    strictCrowdControl: async (postId) => void crowdControlled.push(postId),
     appUsername: 'crowd-boot',
     now: () => time,
     log: (message) => void logs.push(message),
     ...extra,
   };
-  return { deps, removed, filtered, reported, bans, logs, store, notes, modAction, wait };
+  return { deps, removed, filtered, reported, crowdControlled, bans, logs, store, notes, modAction, wait };
 }
 
 const START = 1_700_000_000_000;
@@ -674,4 +677,55 @@ test('a new comment is dealt with without looking at its state first', async () 
   });
   const outcome = await processComment(EVENT, f.deps);
   assert.equal(outcome.reported, true);
+});
+
+const COMMAND = { postId: 't3_post', commentBody: '!crowdcontrol', commentAuthorId: 't2_op', postAuthorId: 't2_op' };
+
+test("the post's author can set its Crowd Control to Strict with !crowdcontrol", async () => {
+  const f = fake({});
+  assert.equal(await processCrowdControlCommand(COMMAND, f.deps), true);
+  assert.deepEqual(f.crowdControlled, ['t3_post']);
+  assert.match(f.logs.join(' '), /set its Crowd Control to Strict/);
+});
+
+test('!crowdcontrol from anyone but the post author is ignored', async () => {
+  const f = fake({});
+  assert.equal(await processCrowdControlCommand({ ...COMMAND, commentAuthorId: 't2_someone' }, f.deps), false);
+  assert.equal(await processCrowdControlCommand({ ...COMMAND, commentAuthorId: '', postAuthorId: '' }, f.deps), false);
+  assert.deepEqual([f.crowdControlled, f.logs], [[], []]);
+});
+
+test('the command must be the whole comment, in any capitals', async () => {
+  const f = fake({});
+  assert.equal(await processCrowdControlCommand({ ...COMMAND, commentBody: '  !CrowdControl\n' }, f.deps), true);
+  for (const commentBody of ['please use !crowdcontrol', '!crowdcontrol now', 'crowdcontrol', '']) {
+    assert.equal(await processCrowdControlCommand({ ...COMMAND, commentBody }, f.deps), false, commentBody);
+  }
+  assert.deepEqual(f.crowdControlled, ['t3_post']);
+});
+
+test('account IDs match with or without their t2_ prefix', async () => {
+  const f = fake({});
+  assert.equal(await processCrowdControlCommand({ ...COMMAND, commentAuthorId: 'op' }, f.deps), true);
+});
+
+test('!crowdcontrol does nothing when the setting is off', async () => {
+  const f = fake({}, { crowdControlCommand: false });
+  assert.equal(await processCrowdControlCommand(COMMAND, f.deps), false);
+  assert.deepEqual(f.crowdControlled, []);
+});
+
+test('a failure to set Crowd Control is logged', async () => {
+  const f = fake({}, {}, {
+    strictCrowdControl: async () => {
+      throw new Error('reddit is down');
+    },
+  });
+  assert.equal(await processCrowdControlCommand(COMMAND, f.deps), false);
+  assert.match(f.logs.join(' '), /FAILED to set Crowd Control on post t3_post/);
+});
+
+test('the !crowdcontrol setting is read from settings and on by default', () => {
+  assert.equal(parseConfig({}).crowdControlCommand, true);
+  assert.equal(parseConfig({ crowdControlCommand: false }).crowdControlCommand, false);
 });

@@ -51,6 +51,14 @@ last chance; the same number for both gives none.
 
 Each override is saved as a mod note on the user. Delete the note to undo it.
 
+## !crowdcontrol
+
+The author of a post can comment `!crowdcontrol` on it to set Reddit's Crowd
+Control to **Strict** on that post. Strict collapses comments from people with
+negative karma in your subreddit, new accounts and people who haven't joined.
+Only the post's author can use it; anyone else's `!crowdcontrol` is ignored.
+You can switch the command off in the settings.
+
 ## Details
 
 - **Karma** is Reddit's own number and only an approximate reflection of votes:
