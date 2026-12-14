@@ -12,6 +12,8 @@ import {
   parseConfig,
   processComment,
   processCrowdControlCommand,
+  processCrowdControlRemoval,
+  CROWD_CONTROL_DAYS,
   CROWD_CONTROL_REPLY,
   processCommentDelete,
   processModAction,
@@ -89,6 +91,7 @@ function fake(karma: Karma, overrides: Partial<Config> = {}, extra: Partial<Deps
     commentState: async () => ({ hidden: false, reportReasons: [] }),
     banUser: async (request) => void bans.push(request),
     strictCrowdControl: async (postId) => void crowdControlled.push(postId),
+    collapsedByCrowdControl: async () => false,
     replyToComment: async (commentId, text) => void replies.push(`${commentId}: ${text}`),
     appUsername: 'crowd-boot',
     now: () => time,
@@ -694,6 +697,8 @@ test("the post's author can set its Crowd Control to Strict with !crowdcontrol",
 
 test('the reply says Crowd Control is on, without the contact-the-moderators line', () => {
   assert.match(CROWD_CONTROL_REPLY, /Crowd Control is now on/);
+  assert.match(CROWD_CONTROL_REPLY, /will be removed\.$/);
+  assert.doesNotMatch(CROWD_CONTROL_REPLY, /collapsed/);
   assert.doesNotMatch(CROWD_CONTROL_REPLY, /moderator/i);
 });
 
@@ -749,4 +754,55 @@ test('a failure to set Crowd Control is logged', async () => {
 test('the !crowdcontrol setting is read from settings and on by default', () => {
   assert.equal(parseConfig({}).crowdControlCommand, true);
   assert.equal(parseConfig({ crowdControlCommand: false }).crowdControlCommand, false);
+});
+
+const CAUGHT = { postId: 't3_post', commentId: 't1_caught' };
+const collapsed = { collapsedByCrowdControl: async () => true };
+
+test('!crowdcontrol remembers the post, by its ID only, while it can still get comments', async () => {
+  const f = fake({});
+  await processCrowdControlCommand(COMMAND, f.deps);
+  assert.deepEqual([...f.store.data.entries()], [['crowdcontrol:t3_post', '1']]);
+  assert.equal(f.store.ttls.get('crowdcontrol:t3_post'), CROWD_CONTROL_DAYS);
+});
+
+test('on a !crowdcontrol post, a comment Crowd Control collapses is removed', async () => {
+  const f = fake({}, {}, collapsed);
+  await processCrowdControlCommand(COMMAND, f.deps);
+  assert.equal(await processCrowdControlRemoval(CAUGHT, f.deps), true);
+  assert.deepEqual(f.removed, ['t1_caught']);
+  assert.match(f.logs.join(' '), /removed comment t1_caught, caught by Crowd Control/);
+  // Not a karma removal, so approving it is an ordinary review, not an override.
+  assert.equal(f.store.data.has('removed:t1_caught'), false);
+});
+
+test('a comment Crowd Control lets through is left alone', async () => {
+  const f = fake({});
+  await processCrowdControlCommand(COMMAND, f.deps);
+  assert.equal(await processCrowdControlRemoval(CAUGHT, f.deps), false);
+  assert.deepEqual(f.removed, []);
+});
+
+test('posts that never used !crowdcontrol are not touched, nor looked up', async () => {
+  const f = fake({}, {}, {
+    collapsedByCrowdControl: async () => {
+      throw new Error('should not be asked');
+    },
+  });
+  assert.equal(await processCrowdControlRemoval(CAUGHT, f.deps), false);
+  assert.deepEqual(f.removed, []);
+});
+
+test('with the command switched off, Crowd Control comments are only collapsed', async () => {
+  const f = fake({}, { crowdControlCommand: false }, collapsed);
+  f.store.data.set('crowdcontrol:t3_post', '1');
+  assert.equal(await processCrowdControlRemoval(CAUGHT, f.deps), false);
+  assert.deepEqual(f.removed, []);
+});
+
+test('a comment already removed for Crowd Control is not reported again, but can still ban', async () => {
+  const f = fake({ fromComments: -99 }, { commentAction: 'report' });
+  const outcome = await processComment({ ...EVENT, alreadyRemoved: true }, f.deps);
+  assert.deepEqual([outcome.reported, outcome.removed, outcome.banned], [false, false, true]);
+  assert.deepEqual([f.reported, f.filtered, f.removed], [[], [], []]);
 });

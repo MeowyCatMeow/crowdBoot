@@ -23,6 +23,7 @@ import {
   parseConfig,
   processComment,
   processCrowdControlCommand,
+  processCrowdControlRemoval,
   processCommentDelete,
   processModAction,
   type Store,
@@ -102,6 +103,8 @@ const deps: Deps = {
   replyToComment: async (commentId, text) => {
     await reddit.submitComment({ id: commentId as `t1_${string}`, text });
   },
+  collapsedByCrowdControl: async (commentId) =>
+    (await reddit.getCommentById(commentId as `t1_${string}`)).collapsedBecauseCrowdControl,
   strictCrowdControl: async (postId) => {
     const post = await reddit.getPostById(postId as `t3_${string}`);
     await post.updateCrowdControlLevel('STRICT');
@@ -113,7 +116,11 @@ const app = express();
 app.use(express.json({ limit: '10mb' }));
 
 /** Runs the karma check for a comment that was just posted or just edited. */
-async function checkComment(body: OnCommentCreateRequest | OnCommentUpdateRequest, edited: boolean): Promise<void> {
+async function checkComment(
+  body: OnCommentCreateRequest | OnCommentUpdateRequest,
+  edited: boolean,
+  alreadyRemoved = false
+): Promise<void> {
   const { comment, author, subreddit } = body;
   try {
     await processComment(
@@ -122,6 +129,7 @@ async function checkComment(body: OnCommentCreateRequest | OnCommentUpdateReques
         authorName: author?.name ?? comment?.author ?? '',
         subredditName: subreddit?.name ?? context.subredditName ?? '',
         edited,
+        alreadyRemoved,
       },
       deps
     );
@@ -150,11 +158,26 @@ async function crowdControlCommand(body: OnCommentCreateRequest): Promise<void> 
   }
 }
 
+/** On a "!crowdcontrol" post, removes a comment that Crowd Control collapsed. True when removed. */
+async function crowdControlRemoval(body: OnCommentCreateRequest): Promise<boolean> {
+  const { comment, post } = body;
+  try {
+    return await processCrowdControlRemoval(
+      { postId: post?.id || comment?.postId || '', commentId: comment?.id ?? '' },
+      deps
+    );
+  } catch (error) {
+    log(`error checking Crowd Control for comment ${comment?.id ?? '(unknown)'}: ${String(error)}`);
+    return false;
+  }
+}
+
 app.post<unknown, TriggerResponse, OnCommentCreateRequest>(
   '/internal/triggers/comment-create',
   async (req, res) => {
     await crowdControlCommand(req.body);
-    await checkComment(req.body, false);
+    const removed = await crowdControlRemoval(req.body);
+    await checkComment(req.body, false, removed);
     res.json({});
   }
 );

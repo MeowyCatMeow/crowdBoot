@@ -151,6 +151,8 @@ export type CommentEvent = {
    * ban of someone who is already serving one.
    */
   edited?: boolean;
+  /** True when Crowd Boot already removed the comment for Crowd Control: only a ban is left to decide. */
+  alreadyRemoved?: boolean;
 };
 
 export type BanRequest = {
@@ -184,6 +186,8 @@ const keys = {
   banned: (user: string) => `banned:${user.toLowerCase()}`,
   /** Crowd Boot removed this comment. The value is the author's username. */
   removed: (commentId: string) => `removed:${commentId}`,
+  /** The author of this post used "!crowdcontrol" on it. */
+  crowdControl: (postId: string) => `crowdcontrol:${postId}`,
 };
 
 /**
@@ -233,6 +237,8 @@ export type Deps = {
   banUser(request: BanRequest): Promise<void>;
   /** Sets the post's Crowd Control to its strictest level. */
   strictCrowdControl(postId: string): Promise<void>;
+  /** Whether Reddit's Crowd Control collapsed this comment. */
+  collapsedByCrowdControl(commentId: string): Promise<boolean>;
   /** Replies to a comment as Crowd Boot. */
   replyToComment(commentId: string, text: string): Promise<void>;
   /** The app's own account name, so it never acts on itself. */
@@ -277,6 +283,7 @@ export async function processComment(event: CommentEvent, deps: Deps): Promise<O
   const karma = karmaFor((await deps.getKarma(authorName)) ?? {}, config.karmaSource);
   const decision = decide(karma, config);
   if (event.edited) decision.ban = false;
+  if (event.alreadyRemoved) decision.comment = false;
   // Nothing is logged when nothing is done.
   if (!decision.comment && !decision.ban) return { ...NOTHING, karma };
 
@@ -285,7 +292,7 @@ export async function processComment(event: CommentEvent, deps: Deps): Promise<O
   if (override.ban) decision.ban = false;
   // A ban always takes the comment with it, even if the two checkpoints were
   // entered the wrong way round (ban checkpoint above the removal checkpoint).
-  if (decision.ban && config.commentAction !== 'none') decision.comment = true;
+  if (decision.ban && config.commentAction !== 'none' && !event.alreadyRemoved) decision.comment = true;
   if (override.remove) decision.comment = false;
   if (!decision.comment && !decision.ban) {
     return { ...NOTHING, karma, skipped: 'moderator override' };
@@ -404,7 +411,7 @@ async function bannedMomentsAgo(deps: Deps, author: string, now: number): Promis
 }
 
 /** Records an action so a later reversal by a moderator can be recognised. Never throws. */
-async function remember(deps: Deps, key: string, value: string, ttlDays: number): Promise<void> {
+async function remember(deps: Pick<Deps, 'store' | 'log'>, key: string, value: string, ttlDays: number): Promise<void> {
   try {
     await deps.store.set(key, value, ttlDays);
   } catch (error) {
@@ -479,20 +486,31 @@ export type CrowdControlEvent = {
 
 /** Crowd Boot's reply to a "!crowdcontrol" that worked. */
 export const CROWD_CONTROL_REPLY =
-  "Crowd Control is now on at its strictest level for this post. Comments from new accounts, people who haven't joined this community and people with negative karma here will be collapsed.";
+  "Crowd Control is now on at its strictest level for this post. Comments from new accounts, people who haven't joined this community and people with negative karma here will be removed.";
+
+/**
+ * How long a post stays under "!crowdcontrol". Reddit closes a post to new
+ * comments after six months, so there is nothing left to remove after that.
+ * Only the post's ID is kept, nothing about any person.
+ */
+export const CROWD_CONTROL_DAYS = 180;
+
+/** The removal note on a comment removed for Crowd Control. */
+const CROWD_CONTROL_REMOVAL = "Crowd Boot: caught by Crowd Control after the post's author used !crowdcontrol";
 
 /** Account IDs arrive both with and without Reddit's "t2_" prefix. */
 const accountId = (id: string): string => id.replace(/^t2_/, '');
 
 /**
  * A comment that is exactly "!crowdcontrol", written by the post's author
- * (OP), sets Crowd Control on that post to Strict, Reddit's highest level.
- * Anyone else's "!crowdcontrol" is ignored. Crowd Boot replies to say it is
- * on. Returns true when it was set.
+ * (OP), sets Crowd Control on that post to Strict, Reddit's highest level, and
+ * from then on Crowd Boot removes the comments it catches instead of letting
+ * them be collapsed. Anyone else's "!crowdcontrol" is ignored. Crowd Boot
+ * replies to say it is on. Returns true when it was set.
  */
 export async function processCrowdControlCommand(
   event: CrowdControlEvent,
-  deps: Pick<Deps, 'getConfig' | 'strictCrowdControl' | 'replyToComment' | 'log'>
+  deps: Pick<Deps, 'store' | 'getConfig' | 'strictCrowdControl' | 'replyToComment' | 'log'>
 ): Promise<boolean> {
   if (event.commentBody.trim().toLowerCase() !== CROWD_CONTROL_COMMAND) return false;
   const op = accountId(event.postAuthorId);
@@ -505,6 +523,7 @@ export async function processCrowdControlCommand(
     deps.log(`FAILED to set Crowd Control on post ${event.postId}: ${String(error)}`);
     return false;
   }
+  await remember(deps, keys.crowdControl(event.postId), '1', CROWD_CONTROL_DAYS);
   try {
     await deps.replyToComment(event.commentId, CROWD_CONTROL_REPLY);
   } catch (error) {
@@ -512,6 +531,29 @@ export async function processCrowdControlCommand(
     deps.log(`could not reply to ${event.commentId}: ${String(error)}`);
   }
   return true;
+}
+
+/**
+ * On a post whose author used "!crowdcontrol", a comment that Reddit's Crowd
+ * Control collapses is removed instead. Reddit decides whom it catches; Crowd
+ * Boot only turns the collapse into a removal. Returns true when removed.
+ */
+export async function processCrowdControlRemoval(
+  event: { postId: string; commentId: string },
+  deps: Pick<Deps, 'store' | 'getConfig' | 'collapsedByCrowdControl' | 'removeComment' | 'log'>
+): Promise<boolean> {
+  if (!event.postId || !event.commentId) return false;
+  if (!(await deps.store.get(keys.crowdControl(event.postId)))) return false;
+  if (!(await deps.getConfig()).crowdControlCommand) return false;
+  if (!(await deps.collapsedByCrowdControl(event.commentId))) return false;
+  try {
+    await deps.removeComment(event.commentId, CROWD_CONTROL_REMOVAL);
+    deps.log(`removed comment ${event.commentId}, caught by Crowd Control on post ${event.postId}`);
+    return true;
+  } catch (error) {
+    deps.log(`FAILED to remove comment ${event.commentId} caught by Crowd Control: ${String(error)}`);
+    return false;
+  }
 }
 
 export type CommentDeleteEvent = {

@@ -107,7 +107,7 @@
       "crowdControlCommand": {
         "type": "boolean",
         "label": "Let a post's author turn on Crowd Control with !crowdcontrol",
-        "helpText": "When the author of a post comments !crowdcontrol on it, Crowd Control on that post is set to Strict.",
+        "helpText": "When the author of a post comments !crowdcontrol on it, Crowd Control on that post is set to Strict, and Crowd Boot removes the comments it catches instead of letting them be collapsed.",
         "defaultValue": true
       }
     }
