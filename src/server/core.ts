@@ -233,6 +233,8 @@ export type Deps = {
   banUser(request: BanRequest): Promise<void>;
   /** Sets the post's Crowd Control to its strictest level. */
   strictCrowdControl(postId: string): Promise<void>;
+  /** Replies to a comment as Crowd Boot. */
+  replyToComment(commentId: string, text: string): Promise<void>;
   /** The app's own account name, so it never acts on itself. */
   appUsername?: string | undefined;
   /** The current time in milliseconds. Defaults to the real clock. */
@@ -467,11 +469,17 @@ export const CROWD_CONTROL_COMMAND = '!crowdcontrol';
 
 export type CrowdControlEvent = {
   postId: string;
+  /** The "!crowdcontrol" comment, which Crowd Boot replies to. */
+  commentId: string;
   commentBody: string;
   /** Account IDs, with or without their "t2_" prefix. */
   commentAuthorId: string;
   postAuthorId: string;
 };
+
+/** Crowd Boot's reply to a "!crowdcontrol" that worked. */
+export const CROWD_CONTROL_REPLY =
+  "Crowd Control is now on at its strictest level for this post. Comments from new accounts, people who haven't joined this community and people with negative karma here will be collapsed.";
 
 /** Account IDs arrive both with and without Reddit's "t2_" prefix. */
 const accountId = (id: string): string => id.replace(/^t2_/, '');
@@ -479,11 +487,12 @@ const accountId = (id: string): string => id.replace(/^t2_/, '');
 /**
  * A comment that is exactly "!crowdcontrol", written by the post's author
  * (OP), sets Crowd Control on that post to Strict, Reddit's highest level.
- * Anyone else's "!crowdcontrol" is ignored. Returns true when it was set.
+ * Anyone else's "!crowdcontrol" is ignored. Crowd Boot replies to say it is
+ * on. Returns true when it was set.
  */
 export async function processCrowdControlCommand(
   event: CrowdControlEvent,
-  deps: Pick<Deps, 'getConfig' | 'strictCrowdControl' | 'log'>
+  deps: Pick<Deps, 'getConfig' | 'strictCrowdControl' | 'replyToComment' | 'log'>
 ): Promise<boolean> {
   if (event.commentBody.trim().toLowerCase() !== CROWD_CONTROL_COMMAND) return false;
   const op = accountId(event.postAuthorId);
@@ -492,11 +501,17 @@ export async function processCrowdControlCommand(
   try {
     await deps.strictCrowdControl(event.postId);
     deps.log(`the author of post ${event.postId} set its Crowd Control to Strict`);
-    return true;
   } catch (error) {
     deps.log(`FAILED to set Crowd Control on post ${event.postId}: ${String(error)}`);
     return false;
   }
+  try {
+    await deps.replyToComment(event.commentId, CROWD_CONTROL_REPLY);
+  } catch (error) {
+    // Crowd Control is on either way; only the confirmation is missing.
+    deps.log(`could not reply to ${event.commentId}: ${String(error)}`);
+  }
+  return true;
 }
 
 export type CommentDeleteEvent = {

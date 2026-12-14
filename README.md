@@ -56,8 +56,9 @@ Each override is saved as a mod note on the user. Delete the note to undo it.
 The author of a post can comment `!crowdcontrol` on it to set Reddit's Crowd
 Control to **Strict** on that post. Strict collapses comments from people with
 negative karma in your subreddit, new accounts and people who haven't joined.
-Only the post's author can use it; anyone else's `!crowdcontrol` is ignored.
-You can switch the command off in the settings.
+Crowd Boot replies to confirm it is on. Only the post's author can use it;
+anyone else's `!crowdcontrol` is ignored. You can switch the command off in
+the settings.
 
 ## Details
 

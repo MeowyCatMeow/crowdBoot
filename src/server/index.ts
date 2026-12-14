@@ -99,6 +99,9 @@ const deps: Deps = {
     }
   },
   banUser: (request) => reddit.banUser(request),
+  replyToComment: async (commentId, text) => {
+    await reddit.submitComment({ id: commentId as `t1_${string}`, text });
+  },
   strictCrowdControl: async (postId) => {
     const post = await reddit.getPostById(postId as `t3_${string}`);
     await post.updateCrowdControlLevel('STRICT');
@@ -135,6 +138,7 @@ async function crowdControlCommand(body: OnCommentCreateRequest): Promise<void> 
     await processCrowdControlCommand(
       {
         postId: post?.id || comment?.postId || '',
+        commentId: comment?.id ?? '',
         commentBody: comment?.body ?? '',
         commentAuthorId: author?.id || comment?.author || '',
         postAuthorId: post?.authorId ?? '',
