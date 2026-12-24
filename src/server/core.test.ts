@@ -92,6 +92,7 @@ function fake(karma: Karma, overrides: Partial<Config> = {}, extra: Partial<Deps
     banUser: async (request) => void bans.push(request),
     strictCrowdControl: async (postId) => void crowdControlled.push(postId),
     collapsedByCrowdControl: async () => false,
+    caughtByCrowdControl: async () => [],
     replyToComment: async (commentId, text) => void replies.push(`${commentId}: ${text}`),
     appUsername: 'crowd-boot',
     now: () => time,
@@ -756,7 +757,7 @@ test('the !crowdcontrol setting is read from settings and on by default', () => 
   assert.equal(parseConfig({ crowdControlCommand: false }).crowdControlCommand, false);
 });
 
-const CAUGHT = { postId: 't3_post', commentId: 't1_caught' };
+const CAUGHT = { postId: 't3_post', commentId: 't1_caught', authorName: 'SomeUser' };
 const collapsed = { collapsedByCrowdControl: async () => true };
 
 test('!crowdcontrol remembers the post, by its ID only, while it can still get comments', async () => {
@@ -805,4 +806,55 @@ test('a comment already removed for Crowd Control is not reported again, but can
   const outcome = await processComment({ ...EVENT, alreadyRemoved: true }, f.deps);
   assert.deepEqual([outcome.reported, outcome.removed, outcome.banned], [false, false, true]);
   assert.deepEqual([f.reported, f.filtered, f.removed], [[], [], []]);
+});
+
+const already = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({ commentId: `t1_old${i}`, authorName: `User${i}` }));
+
+test('!crowdcontrol also removes caught comments that were already on the post', async () => {
+  const f = fake({}, {}, { caughtByCrowdControl: async () => already(23) });
+  assert.equal(await processCrowdControlCommand(COMMAND, f.deps), true);
+  assert.deepEqual(f.removed, already(23).map((c) => c.commentId));
+  assert.equal(f.replies.length, 1);
+  assert.deepEqual([...f.store.data.keys()], ['crowdcontrol:t3_post'], 'nothing is stored about the authors');
+});
+
+test('someone other than the author cannot clear the comments on a post', async () => {
+  const f = fake({}, {}, { caughtByCrowdControl: async () => already(3) });
+  await processCrowdControlCommand({ ...COMMAND, commentAuthorId: 't2_someone' }, f.deps);
+  assert.deepEqual(f.removed, []);
+});
+
+test('users on the exempt list are never removed for Crowd Control', async () => {
+  const exempt = { exemptUsers: new Set(['user1', 'someuser']) };
+  const f = fake({}, exempt, { ...collapsed, caughtByCrowdControl: async () => already(3) });
+  await processCrowdControlCommand(COMMAND, f.deps);
+  assert.deepEqual(f.removed, ['t1_old0', 't1_old2']);
+  assert.equal(await processCrowdControlRemoval(CAUGHT, f.deps), false);
+});
+
+test('one comment that cannot be removed does not stop the others', async () => {
+  const removed: string[] = [];
+  const f = fake({}, {}, {
+    caughtByCrowdControl: async () => already(3),
+    removeComment: async (id) => {
+      if (id === 't1_old1') throw new Error('reddit is down');
+      removed.push(id);
+    },
+  });
+  assert.equal(await processCrowdControlCommand(COMMAND, f.deps), true);
+  assert.deepEqual(removed, ['t1_old0', 't1_old2']);
+  assert.match(f.logs.join(' '), /FAILED to remove comment t1_old1/);
+});
+
+test('if the thread cannot be read, Crowd Control is still on for new comments', async () => {
+  const f = fake({}, {}, {
+    ...collapsed,
+    caughtByCrowdControl: async () => {
+      throw new Error('reddit is down');
+    },
+  });
+  assert.equal(await processCrowdControlCommand(COMMAND, f.deps), true);
+  assert.match(f.logs.join(' '), /could not check the comments already on post t3_post/);
+  assert.equal(await processCrowdControlRemoval(CAUGHT, f.deps), true);
 });

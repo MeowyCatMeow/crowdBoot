@@ -239,6 +239,11 @@ export type Deps = {
   strictCrowdControl(postId: string): Promise<void>;
   /** Whether Reddit's Crowd Control collapsed this comment. */
   collapsedByCrowdControl(commentId: string): Promise<boolean>;
+  /**
+   * The comments on this post that Crowd Control catches and that are still up,
+   * leaving out any a moderator has approved.
+   */
+  caughtByCrowdControl(postId: string): Promise<{ commentId: string; authorName: string }[]>;
   /** Replies to a comment as Crowd Boot. */
   replyToComment(commentId: string, text: string): Promise<void>;
   /** The app's own account name, so it never acts on itself. */
@@ -503,19 +508,21 @@ const accountId = (id: string): string => id.replace(/^t2_/, '');
 
 /**
  * A comment that is exactly "!crowdcontrol", written by the post's author
- * (OP), sets Crowd Control on that post to Strict, Reddit's highest level, and
- * from then on Crowd Boot removes the comments it catches instead of letting
- * them be collapsed. Anyone else's "!crowdcontrol" is ignored. Crowd Boot
- * replies to say it is on. Returns true when it was set.
+ * (OP), sets Crowd Control on that post to Strict, Reddit's highest level.
+ * Crowd Boot removes the comments it catches instead of letting them be
+ * collapsed: those already on the post now, and new ones as they arrive.
+ * Anyone else's "!crowdcontrol" is ignored. Crowd Boot replies to say it is
+ * on. Returns true when it was set.
  */
 export async function processCrowdControlCommand(
   event: CrowdControlEvent,
-  deps: Pick<Deps, 'store' | 'getConfig' | 'strictCrowdControl' | 'replyToComment' | 'log'>
+  deps: CrowdControlDeps & Pick<Deps, 'strictCrowdControl' | 'replyToComment' | 'caughtByCrowdControl'>
 ): Promise<boolean> {
   if (event.commentBody.trim().toLowerCase() !== CROWD_CONTROL_COMMAND) return false;
   const op = accountId(event.postAuthorId);
   if (!event.postId || !op || accountId(event.commentAuthorId) !== op) return false;
-  if (!(await deps.getConfig()).crowdControlCommand) return false;
+  const config = await deps.getConfig();
+  if (!config.crowdControlCommand) return false;
   try {
     await deps.strictCrowdControl(event.postId);
     deps.log(`the author of post ${event.postId} set its Crowd Control to Strict`);
@@ -530,30 +537,58 @@ export async function processCrowdControlCommand(
     // Crowd Control is on either way; only the confirmation is missing.
     deps.log(`could not reply to ${event.commentId}: ${String(error)}`);
   }
+  try {
+    const caught = (await deps.caughtByCrowdControl(event.postId)).filter(
+      ({ authorName }) => !config.exemptUsers.has(authorName.toLowerCase())
+    );
+    // A few at a time: a busy thread must not take longer than Reddit lets an app run.
+    for (let i = 0; i < caught.length; i += SWEEP_BATCH) {
+      await Promise.all(
+        caught.slice(i, i + SWEEP_BATCH).map(({ commentId }) => removeCaught(event.postId, commentId, deps))
+      );
+    }
+  } catch (error) {
+    deps.log(`could not check the comments already on post ${event.postId}: ${String(error)}`);
+  }
   return true;
 }
 
+/** How many comments already on a post are removed at the same time. */
+const SWEEP_BATCH = 10;
+
+type CrowdControlDeps = Pick<Deps, 'store' | 'getConfig' | 'removeComment' | 'log'>;
+
+/** Removes one comment that Crowd Control caught. Never throws; returns true when removed. */
+async function removeCaught(
+  postId: string,
+  commentId: string,
+  deps: Pick<Deps, 'removeComment' | 'log'>
+): Promise<boolean> {
+  try {
+    await deps.removeComment(commentId, CROWD_CONTROL_REMOVAL);
+    deps.log(`removed comment ${commentId}, caught by Crowd Control on post ${postId}`);
+    return true;
+  } catch (error) {
+    deps.log(`FAILED to remove comment ${commentId} caught by Crowd Control: ${String(error)}`);
+    return false;
+  }
+}
+
 /**
- * On a post whose author used "!crowdcontrol", a comment that Reddit's Crowd
- * Control collapses is removed instead. Reddit decides whom it catches; Crowd
+ * On a post whose author used "!crowdcontrol", a new comment that Reddit's
+ * Crowd Control collapses is removed instead. Reddit decides whom it catches; Crowd
  * Boot only turns the collapse into a removal. Returns true when removed.
  */
 export async function processCrowdControlRemoval(
-  event: { postId: string; commentId: string },
-  deps: Pick<Deps, 'store' | 'getConfig' | 'collapsedByCrowdControl' | 'removeComment' | 'log'>
+  event: { postId: string; commentId: string; authorName: string },
+  deps: CrowdControlDeps & Pick<Deps, 'collapsedByCrowdControl'>
 ): Promise<boolean> {
   if (!event.postId || !event.commentId) return false;
   if (!(await deps.store.get(keys.crowdControl(event.postId)))) return false;
-  if (!(await deps.getConfig()).crowdControlCommand) return false;
+  const config = await deps.getConfig();
+  if (!config.crowdControlCommand || config.exemptUsers.has(event.authorName.toLowerCase())) return false;
   if (!(await deps.collapsedByCrowdControl(event.commentId))) return false;
-  try {
-    await deps.removeComment(event.commentId, CROWD_CONTROL_REMOVAL);
-    deps.log(`removed comment ${event.commentId}, caught by Crowd Control on post ${event.postId}`);
-    return true;
-  } catch (error) {
-    deps.log(`FAILED to remove comment ${event.commentId} caught by Crowd Control: ${String(error)}`);
-    return false;
-  }
+  return removeCaught(event.postId, event.commentId, deps);
 }
 
 export type CommentDeleteEvent = {

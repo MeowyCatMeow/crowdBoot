@@ -15,6 +15,7 @@ import type {
   SettingsValidationResponse,
   TriggerResponse,
 } from '@devvit/web/shared';
+import type { Comment } from '@devvit/web/server';
 import express from 'express';
 
 import {
@@ -105,6 +106,21 @@ const deps: Deps = {
   },
   collapsedByCrowdControl: async (commentId) =>
     (await reddit.getCommentById(commentId as `t1_${string}`)).collapsedBecauseCrowdControl,
+  caughtByCrowdControl: async (postId) => {
+    const caught: { commentId: string; authorName: string }[] = [];
+    const visit = async (comments: Comment[]): Promise<void> => {
+      for (const comment of comments) {
+        const up = !comment.removed && !comment.spam && !comment.approved;
+        if (up && comment.collapsedBecauseCrowdControl) {
+          caught.push({ commentId: comment.id, authorName: comment.authorName });
+        }
+        await visit(await comment.replies.all());
+      }
+    };
+    const id = postId as `t3_${string}`;
+    await visit(await reddit.getComments({ postId: id, limit: 500, pageSize: 100 }).all());
+    return caught;
+  },
   strictCrowdControl: async (postId) => {
     const post = await reddit.getPostById(postId as `t3_${string}`);
     await post.updateCrowdControlLevel('STRICT');
@@ -160,10 +176,14 @@ async function crowdControlCommand(body: OnCommentCreateRequest): Promise<void> 
 
 /** On a "!crowdcontrol" post, removes a comment that Crowd Control collapsed. True when removed. */
 async function crowdControlRemoval(body: OnCommentCreateRequest): Promise<boolean> {
-  const { comment, post } = body;
+  const { comment, author, post } = body;
   try {
     return await processCrowdControlRemoval(
-      { postId: post?.id || comment?.postId || '', commentId: comment?.id ?? '' },
+      {
+        postId: post?.id || comment?.postId || '',
+        commentId: comment?.id ?? '',
+        authorName: author?.name ?? '',
+      },
       deps
     );
   } catch (error) {

@@ -55,8 +55,9 @@ Each override is saved as a mod note on the user. Delete the note to undo it.
 
 The author of a post can comment `!crowdcontrol` on it to turn Reddit's Crowd
 Control on at its strictest level for that post. Comments it catches are
-**removed**, not collapsed: those from new accounts, people who haven't joined
-and people with negative karma in your subreddit. Crowd Boot replies to confirm
+**removed**, not collapsed, including ones already there: those from new
+accounts, people who haven't joined and people with negative karma in your
+subreddit. Comments a moderator approved stay up. Crowd Boot replies to confirm
 it is on. Only the post's author can use it; anyone else's `!crowdcontrol` is
 ignored. You can switch the command off in the settings.
 
