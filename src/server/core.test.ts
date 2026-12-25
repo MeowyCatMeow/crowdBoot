@@ -16,9 +16,11 @@ import {
   CROWD_CONTROL_DAYS,
   CROWD_CONTROL_REPLY,
   processCommentDelete,
+  processGifComment,
   processModAction,
   type Store,
   thresholdError,
+  wordsWithGif,
 } from './core.ts';
 
 const EVENT = { commentId: 't1_abc', authorName: 'SomeUser', subredditName: 'testsub' };
@@ -857,4 +859,109 @@ test('if the thread cannot be read, Crowd Control is still on for new comments',
   assert.equal(await processCrowdControlCommand(COMMAND, f.deps), true);
   assert.match(f.logs.join(' '), /could not check the comments already on post t3_post/);
   assert.equal(await processCrowdControlRemoval(CAUGHT, f.deps), true);
+});
+
+const GIPHY = '![gif](giphy|l0HlBO7eyXzSZkJri)';
+
+test('words next to a GIF are counted, and a comment without a GIF is not a GIF comment', () => {
+  const cases: [string, number | undefined][] = [
+    [GIPHY, 0],
+    ['![gif](giphy|abc123|downsized)', 0],
+    ['![gif](k2v9x1uploaded)', 0],
+    [`${GIPHY}\n\n${GIPHY}`, 0],
+    [`lol ${GIPHY}`, 1],
+    [`you don't know anything\n\n${GIPHY}`, 4],
+    [`😂😂 !!! ... ${GIPHY} &nbsp; &#x200B;`, 0],
+    [`> a long quote from someone else\n\n${GIPHY}`, 0],
+    [`&gt; a long quote from someone else\n\n${GIPHY} ok`, 1],
+    [`>!hidden words!< ${GIPHY}`, 2],
+    [`你真的很笨 ${GIPHY}`, 4],
+    ['https://giphy.com/gifs/some-long-name-abc', 0],
+    ['https://tenor.com/view/some-long-name-gif-123', 0],
+    ['[haha](https://media.tenor.com/abc/x.gif)', 1],
+    ['https://i.redd.it/abc.gif', 0],
+    ['https://preview.redd.it/abc.gif?width=320&format=mp4&s=1f', 0],
+    ['https://i.imgur.com/abc.gifv', 0],
+    [`${GIPHY} https://example.com/a/long/address`, 1],
+    [`${GIPHY} [read this](https://example.com/a/long/address)`, 2],
+    ['hello there', undefined],
+    ['', undefined],
+    ['that gif was funny', undefined],
+    ['![img](abc123)', undefined],
+    ['![img](emote|t5_2th52|4271)', undefined],
+    ['![gif](emote|free_emotes_pack|joy)', undefined],
+    ['https://example.com/about.gifts', undefined],
+    [`> ${GIPHY}\n\nnot funny`, undefined],
+  ];
+  for (const [body, words] of cases) assert.equal(wordsWithGif(body), words, body);
+});
+
+const GIF_EVENT = { ...EVENT, commentBody: GIPHY };
+
+test('GIF comments are left alone unless a moderator turns the setting on', async () => {
+  assert.equal(DEFAULT_CONFIG.gifMinWords, 0);
+  const f = fake({});
+  assert.equal(await processGifComment(GIF_EVENT, f.deps), false);
+  assert.deepEqual([f.removed, f.logs], [[], []]);
+});
+
+test('"GIF only" removes a GIF with no words, whatever the karma, and stores nothing', async () => {
+  const f = fake({ fromComments: 500 }, { gifMinWords: 1 });
+  assert.equal(await processGifComment(GIF_EVENT, f.deps), true);
+  assert.deepEqual([f.removed, f.bans, f.store.data.size], [['t1_abc'], [], 0]);
+  assert.match(f.logs.join(' '), /removed comment t1_abc by u\/SomeUser: GIF with no words/);
+
+  assert.equal(await processGifComment({ ...GIF_EVENT, commentBody: `lol ${GIPHY}` }, f.deps), false);
+  // Approving it is an ordinary review, not an override.
+  assert.equal(await f.modAction('approvecomment', 'HumanMod', { comment: 't1_abc' }), undefined);
+  assert.deepEqual(f.notes, []);
+});
+
+test('the word limit removes a GIF with fewer words, and keeps one that reaches it', async () => {
+  const f = fake({}, { gifMinWords: 5 });
+  assert.equal(await processGifComment({ ...GIF_EVENT, commentBody: `one two three four ${GIPHY}` }, f.deps), true);
+  assert.equal(await processGifComment({ ...GIF_EVENT, commentBody: `one two three four five ${GIPHY}` }, f.deps), false);
+  assert.equal(await processGifComment({ ...GIF_EVENT, commentBody: 'lol' }, f.deps), false, 'no GIF');
+  assert.equal(f.removed.length, 1);
+});
+
+test('GIFs from moderators, approved users, exempt users, bots and spared users are left alone', async () => {
+  const on = { gifMinWords: 1 };
+  const spared = fake({}, on);
+  spared.notes.push("SomeUser: Crowd Boot will no longer remove this user's comments");
+  const cases: [string, ReturnType<typeof fake>, typeof GIF_EVENT][] = [
+    ['moderator', fake({}, on, { isModerator: async () => true }), GIF_EVENT],
+    ['approved', fake({}, on, { isApproved: async () => true }), GIF_EVENT],
+    ['exempt', fake({}, { ...on, exemptUsers: new Set(['someuser']) }), GIF_EVENT],
+    ['AutoModerator', fake({}, on), { ...GIF_EVENT, authorName: 'AutoModerator' }],
+    ['the app', fake({}, on), { ...GIF_EVENT, authorName: 'crowd-boot' }],
+    ['spared', spared, GIF_EVENT],
+  ];
+  for (const [who, f, event] of cases) {
+    assert.equal(await processGifComment(event, f.deps), false, who);
+    assert.deepEqual(f.removed, [], who);
+  }
+});
+
+test('a comment edited into a GIF is removed, unless it is already hidden', async () => {
+  const f = fake({}, { gifMinWords: 1 });
+  assert.equal(await processGifComment({ ...GIF_EVENT, edited: true }, f.deps), true);
+  const hidden = fake({}, { gifMinWords: 1 }, { commentState: async () => ({ hidden: true, reportReasons: [] }) });
+  assert.equal(await processGifComment({ ...GIF_EVENT, edited: true }, hidden.deps), false);
+});
+
+test('a GIF that cannot be removed is logged', async () => {
+  const f = fake({}, { gifMinWords: 3 }, {
+    removeComment: async () => {
+      throw new Error('reddit is down');
+    },
+  });
+  assert.equal(await processGifComment(GIF_EVENT, f.deps), false);
+  assert.match(f.logs.join(' '), /FAILED to remove comment t1_abc.*fewer than 3 words/);
+});
+
+test('the GIF limit is read from settings, and anything unexpected means off', () => {
+  assert.equal(parseConfig({ gifMinWords: ['5'] }).gifMinWords, 5);
+  assert.equal(parseConfig({ gifMinWords: '1' }).gifMinWords, 1);
+  for (const bad of [undefined, [], '', 'lots', '-3']) assert.equal(parseConfig({ gifMinWords: bad }).gifMinWords, 0);
 });

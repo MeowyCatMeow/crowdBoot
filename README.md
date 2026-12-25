@@ -61,6 +61,20 @@ subreddit. Comments a moderator approved stay up. Crowd Boot replies to confirm
 it is on. Only the post's author can use it; anyone else's `!crowdcontrol` is
 ignored. You can switch the command off in the settings.
 
+## GIF comments
+
+Some people use GIFs to talk shit without typing a word. Crowd Boot can
+**remove** GIF comments that say too little. Pick a limit in the settings:
+
+| Option | What gets removed |
+| --- | --- |
+| **Off** (default) | Nothing |
+| **GIF only** | GIFs with no words |
+| **Fewer than 3, 5, 10 or 20 words** | GIFs with fewer words than that, or none |
+
+This applies to everyone, whatever their karma, and never bans. Emoji and quoted
+text don't count as words. Approving a removed GIF comment only approves that one.
+
 ## Details
 
 - **Karma** is Reddit's own number and only an approximate reflection of votes:

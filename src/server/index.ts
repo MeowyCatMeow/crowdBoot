@@ -26,6 +26,7 @@ import {
   processCrowdControlCommand,
   processCrowdControlRemoval,
   processCommentDelete,
+  processGifComment,
   processModAction,
   type Store,
   thresholdError,
@@ -192,11 +193,31 @@ async function crowdControlRemoval(body: OnCommentCreateRequest): Promise<boolea
   }
 }
 
+/** Removes a comment that is a GIF with too few words. True when removed. */
+async function gifRemoval(body: OnCommentCreateRequest | OnCommentUpdateRequest, edited: boolean): Promise<boolean> {
+  const { comment, author, subreddit } = body;
+  try {
+    return await processGifComment(
+      {
+        commentId: comment?.id ?? '',
+        commentBody: comment?.body ?? '',
+        authorName: author?.name ?? '',
+        subredditName: subreddit?.name ?? context.subredditName ?? '',
+        edited,
+      },
+      deps
+    );
+  } catch (error) {
+    log(`error checking comment ${comment?.id ?? '(unknown)'} for a GIF: ${String(error)}`);
+    return false;
+  }
+}
+
 app.post<unknown, TriggerResponse, OnCommentCreateRequest>(
   '/internal/triggers/comment-create',
   async (req, res) => {
     await crowdControlCommand(req.body);
-    const removed = await crowdControlRemoval(req.body);
+    const removed = (await crowdControlRemoval(req.body)) || (await gifRemoval(req.body, false));
     await checkComment(req.body, false, removed);
     res.json({});
   }
@@ -209,7 +230,8 @@ app.post<unknown, TriggerResponse, OnCommentCreateRequest>(
 app.post<unknown, TriggerResponse, OnCommentUpdateRequest>(
   '/internal/triggers/comment-update',
   async (req, res) => {
-    await checkComment(req.body, true);
+    const removed = await gifRemoval(req.body, true);
+    await checkComment(req.body, true, removed);
     res.json({});
   }
 );

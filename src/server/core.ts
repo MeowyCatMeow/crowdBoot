@@ -31,6 +31,8 @@ export type Config = {
   exemptUsers: Set<string>;
   /** Whether a post's author may comment "!crowdcontrol" to make Crowd Control strict on it. */
   crowdControlCommand: boolean;
+  /** Remove a comment with a GIF and fewer words than this. 1 = only a GIF with no words, 0 = off. */
+  gifMinWords: number;
 };
 
 export const DEFAULT_BAN_MESSAGE =
@@ -47,6 +49,7 @@ export const DEFAULT_CONFIG: Config = {
   exemptApproved: true,
   exemptUsers: new Set(),
   crowdControlCommand: true,
+  gifMinWords: 0,
 };
 
 /** Reddit's limit for a ban length, in days. */
@@ -105,6 +108,7 @@ export function parseConfig(raw: RawSettings): Config {
         .filter(Boolean)
     ),
     crowdControlCommand: asBoolean(raw.crowdControlCommand, d.crowdControlCommand),
+    gifMinWords: Math.max(0, Math.trunc(asNumber(asChoice(raw.gifMinWords), d.gifMinWords))),
   };
 }
 
@@ -151,7 +155,7 @@ export type CommentEvent = {
    * ban of someone who is already serving one.
    */
   edited?: boolean;
-  /** True when Crowd Boot already removed the comment for Crowd Control: only a ban is left to decide. */
+  /** True when Crowd Boot already removed the comment, for Crowd Control or its GIF: only a ban is left to decide. */
   alreadyRemoved?: boolean;
 };
 
@@ -589,6 +593,67 @@ export async function processCrowdControlRemoval(
   if (!config.crowdControlCommand || config.exemptUsers.has(event.authorName.toLowerCase())) return false;
   if (!(await deps.collapsedByCrowdControl(event.commentId))) return false;
   return removeCaught(event.postId, event.commentId, deps);
+}
+
+/** A GIF in the comment's text: one picked or uploaded on Reddit, or a link to one. Emotes are not GIFs. */
+const GIF = /!\[gif\]\((?!emote\|)[^)]*\)|https?:\/\/(?:[\w-]+\.)*(?:giphy|tenor)\.com\/[^\s)\]]*|https?:\/\/[^\s)\]]+\.gifv?(?![\w-])[^\s)\]]*/gi;
+
+const WORDS = new Intl.Segmenter(undefined, { granularity: 'word' });
+
+/**
+ * How many words a comment has besides its GIF, or undefined if it has no GIF.
+ * Quoted lines are someone else's words, so they are left out. Emoji and
+ * punctuation are not words, and a link counts as one. Works for languages
+ * written without spaces too.
+ */
+export function wordsWithGif(body: string): number | undefined {
+  const own = body.replace(/^[ \t]*(?:>|&gt;)(?!!).*$/gm, ' ');
+  const rest = own.replace(GIF, ' ');
+  if (rest === own) return undefined;
+  const text = rest
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ') // other images, and emotes
+    .replace(/\]\([^)]*\)/g, '] ') // the address of a [named](link)
+    .replace(/https?:\/\/\S+/gi, ' link ')
+    .replace(/&#?\w+;/g, ' '); // codes such as &nbsp;
+  return [...WORDS.segment(text)].filter((part) => part.isWordLike).length;
+}
+
+export type GifCommentEvent = Pick<CommentEvent, 'commentId' | 'authorName' | 'subredditName' | 'edited'> & {
+  commentBody: string;
+};
+
+/**
+ * Removes a comment that is a GIF with no words, or with fewer words than the
+ * moderators ask for. It is about the comment and not the person, so karma
+ * plays no part and it never bans. Returns true when removed.
+ */
+export async function processGifComment(event: GifCommentEvent, deps: Deps): Promise<boolean> {
+  const { commentId, authorName, subredditName } = event;
+  const author = authorName.toLowerCase();
+  if (!commentId || !author || !subredditName) return false;
+  if (SYSTEM_ACCOUNTS.has(author) || author === deps.appUsername?.toLowerCase()) return false;
+
+  // The text first: most comments have no GIF and stop here without any API call.
+  const words = wordsWithGif(event.commentBody);
+  if (words === undefined) return false;
+  const config = await deps.getConfig();
+  if (words >= config.gifMinWords || config.exemptUsers.has(author)) return false;
+
+  if (overridesIn(await deps.getModNotes(subredditName, authorName)).remove) return false;
+  if (await deps.isModerator(subredditName, authorName)) return false;
+  if (config.exemptApproved && (await deps.isApproved(subredditName, authorName))) return false;
+  if (event.edited && (await deps.commentState(commentId)).hidden) return false;
+
+  const why = config.gifMinWords === 1 ? 'GIF with no words' : `GIF with fewer than ${config.gifMinWords} words`;
+  try {
+    // Nothing is recorded: approving it is an ordinary review of that one comment.
+    await deps.removeComment(commentId, `${REASON} ${why}`);
+    deps.log(`removed comment ${commentId} by u/${authorName}: ${why}`);
+    return true;
+  } catch (error) {
+    deps.log(`FAILED to remove comment ${commentId} by u/${authorName} (${why}): ${String(error)}`);
+    return false;
+  }
 }
 
 export type CommentDeleteEvent = {
