@@ -112,8 +112,8 @@
       },
       "gifMinWords": {
         "type": "select",
-        "label": "Remove GIF comments",
-        "helpText": "Applies to everyone, whatever their karma, except moderators, approved users and exempt users. Emoji and quoted text don't count as words.",
+        "label": "Remove GIF comments from low-karma users",
+        "helpText": "Emoji and quoted text don't count as words.",
         "options": [
           {
             "label": "Off (allow all GIFs)",
@@ -141,6 +141,13 @@
           }
         ],
         "defaultValue": "0"
+      },
+      "gifKarmaBelow": {
+        "type": "number",
+        "label": "Remove GIF comments when subreddit karma is below",
+        "helpText": "0 means any negative karma. New members start at 0, so a limit above 0, such as 10, includes them too.",
+        "defaultValue": 0,
+        "validationEndpoint": "/internal/settings/validate-whole-number"
       }
     }
   },

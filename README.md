@@ -64,7 +64,8 @@ ignored. You can switch the command off in the settings.
 ## GIF comments
 
 Some people use GIFs to talk shit without typing a word. Crowd Boot can
-**remove** GIF comments that say too little. Pick a limit in the settings:
+**remove** GIF comments that say too little when they come from low-karma users.
+Pick a word limit in the settings:
 
 | Option | What gets removed |
 | --- | --- |
@@ -72,8 +73,12 @@ Some people use GIFs to talk shit without typing a word. Crowd Boot can
 | **GIF only** | GIFs with no words |
 | **Fewer than 3, 5, 10 or 20 words** | GIFs with fewer words than that, or none |
 
-This applies to everyone, whatever their karma, and never bans. Emoji and quoted
-text don't count as words. Approving a removed GIF comment only approves that one.
+You also set the karma limit. It starts at 0, which means only users with
+negative karma. New members start at 0, so a limit above 0, such as 10, includes
+them too.
+
+Emoji and quoted text don't count as words. Approving a removed GIF comment only
+approves that one.
 
 ## Details
 

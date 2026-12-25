@@ -20,6 +20,7 @@ import {
   processModAction,
   type Store,
   thresholdError,
+  wholeNumberError,
   wordsWithGif,
 } from './core.ts';
 
@@ -898,18 +899,20 @@ test('words next to a GIF are counted, and a comment without a GIF is not a GIF 
 
 const GIF_EVENT = { ...EVENT, commentBody: GIPHY };
 
+const LOW = { fromComments: -3 };
+
 test('GIF comments are left alone unless a moderator turns the setting on', async () => {
   assert.equal(DEFAULT_CONFIG.gifMinWords, 0);
-  const f = fake({});
+  const f = fake(LOW);
   assert.equal(await processGifComment(GIF_EVENT, f.deps), false);
   assert.deepEqual([f.removed, f.logs], [[], []]);
 });
 
-test('"GIF only" removes a GIF with no words, whatever the karma, and stores nothing', async () => {
-  const f = fake({ fromComments: 500 }, { gifMinWords: 1 });
+test('"GIF only" removes a low-karma GIF with no words, and stores nothing', async () => {
+  const f = fake(LOW, { gifMinWords: 1 });
   assert.equal(await processGifComment(GIF_EVENT, f.deps), true);
   assert.deepEqual([f.removed, f.bans, f.store.data.size], [['t1_abc'], [], 0]);
-  assert.match(f.logs.join(' '), /removed comment t1_abc by u\/SomeUser: GIF with no words/);
+  assert.match(f.logs.join(' '), /removed comment t1_abc by u\/SomeUser: GIF with no words, subreddit karma -3 is below 0/);
 
   assert.equal(await processGifComment({ ...GIF_EVENT, commentBody: `lol ${GIPHY}` }, f.deps), false);
   // Approving it is an ordinary review, not an override.
@@ -918,7 +921,7 @@ test('"GIF only" removes a GIF with no words, whatever the karma, and stores not
 });
 
 test('the word limit removes a GIF with fewer words, and keeps one that reaches it', async () => {
-  const f = fake({}, { gifMinWords: 5 });
+  const f = fake(LOW, { gifMinWords: 5 });
   assert.equal(await processGifComment({ ...GIF_EVENT, commentBody: `one two three four ${GIPHY}` }, f.deps), true);
   assert.equal(await processGifComment({ ...GIF_EVENT, commentBody: `one two three four five ${GIPHY}` }, f.deps), false);
   assert.equal(await processGifComment({ ...GIF_EVENT, commentBody: 'lol' }, f.deps), false, 'no GIF');
@@ -927,14 +930,14 @@ test('the word limit removes a GIF with fewer words, and keeps one that reaches 
 
 test('GIFs from moderators, approved users, exempt users, bots and spared users are left alone', async () => {
   const on = { gifMinWords: 1 };
-  const spared = fake({}, on);
+  const spared = fake(LOW, on);
   spared.notes.push("SomeUser: Crowd Boot will no longer remove this user's comments");
   const cases: [string, ReturnType<typeof fake>, typeof GIF_EVENT][] = [
-    ['moderator', fake({}, on, { isModerator: async () => true }), GIF_EVENT],
-    ['approved', fake({}, on, { isApproved: async () => true }), GIF_EVENT],
-    ['exempt', fake({}, { ...on, exemptUsers: new Set(['someuser']) }), GIF_EVENT],
-    ['AutoModerator', fake({}, on), { ...GIF_EVENT, authorName: 'AutoModerator' }],
-    ['the app', fake({}, on), { ...GIF_EVENT, authorName: 'crowd-boot' }],
+    ['moderator', fake(LOW, on, { isModerator: async () => true }), GIF_EVENT],
+    ['approved', fake(LOW, on, { isApproved: async () => true }), GIF_EVENT],
+    ['exempt', fake(LOW, { ...on, exemptUsers: new Set(['someuser']) }), GIF_EVENT],
+    ['AutoModerator', fake(LOW, on), { ...GIF_EVENT, authorName: 'AutoModerator' }],
+    ['the app', fake(LOW, on), { ...GIF_EVENT, authorName: 'crowd-boot' }],
     ['spared', spared, GIF_EVENT],
   ];
   for (const [who, f, event] of cases) {
@@ -944,14 +947,14 @@ test('GIFs from moderators, approved users, exempt users, bots and spared users 
 });
 
 test('a comment edited into a GIF is removed, unless it is already hidden', async () => {
-  const f = fake({}, { gifMinWords: 1 });
+  const f = fake(LOW, { gifMinWords: 1 });
   assert.equal(await processGifComment({ ...GIF_EVENT, edited: true }, f.deps), true);
-  const hidden = fake({}, { gifMinWords: 1 }, { commentState: async () => ({ hidden: true, reportReasons: [] }) });
+  const hidden = fake(LOW, { gifMinWords: 1 }, { commentState: async () => ({ hidden: true, reportReasons: [] }) });
   assert.equal(await processGifComment({ ...GIF_EVENT, edited: true }, hidden.deps), false);
 });
 
 test('a GIF that cannot be removed is logged', async () => {
-  const f = fake({}, { gifMinWords: 3 }, {
+  const f = fake(LOW, { gifMinWords: 3 }, {
     removeComment: async () => {
       throw new Error('reddit is down');
     },
@@ -964,4 +967,53 @@ test('the GIF limit is read from settings, and anything unexpected means off', (
   assert.equal(parseConfig({ gifMinWords: ['5'] }).gifMinWords, 5);
   assert.equal(parseConfig({ gifMinWords: '1' }).gifMinWords, 1);
   for (const bad of [undefined, [], '', 'lots', '-3']) assert.equal(parseConfig({ gifMinWords: bad }).gifMinWords, 0);
+});
+
+test('GIFs are only removed from users below the karma limit, which may be above 0', async () => {
+  const cases: [Karma, number, boolean][] = [
+    [{ fromComments: -1 }, 0, true],
+    [{ fromComments: 0 }, 0, false],
+    [{}, 0, false],
+    [{ fromComments: 500 }, 0, false],
+    [{}, 10, true],
+    [{ fromComments: 9 }, 10, true],
+    [{ fromComments: 10 }, 10, false],
+    [{ fromComments: -4 }, -5, false],
+    [{ fromComments: -6 }, -5, true],
+    [{ fromComments: -6, fromPosts: 20 }, 0, false],
+  ];
+  for (const [karma, gifKarmaBelow, expected] of cases) {
+    const f = fake(karma, { gifMinWords: 1, gifKarmaBelow });
+    const label = `${JSON.stringify(karma)} below ${gifKarmaBelow}`;
+    assert.equal(await processGifComment(GIF_EVENT, f.deps), expected, label);
+    assert.equal(f.removed.length, expected ? 1 : 0, label);
+  }
+});
+
+test('someone with no karma on record counts as 0 for GIFs, and "comments only" is respected', async () => {
+  const unknown = { getKarma: async () => undefined };
+  assert.equal(await processGifComment(GIF_EVENT, fake({}, { gifMinWords: 1 }, unknown).deps), false);
+  assert.equal(await processGifComment(GIF_EVENT, fake({}, { gifMinWords: 1, gifKarmaBelow: 1 }, unknown).deps), true);
+  const mixed = { fromComments: -6, fromPosts: 20 };
+  assert.equal(await processGifComment(GIF_EVENT, fake(mixed, { gifMinWords: 1, karmaSource: 'comments' }).deps), true);
+});
+
+test('if the karma cannot be read, the GIF stays up', async () => {
+  const f = fake({}, { gifMinWords: 1, gifKarmaBelow: 10 }, {
+    getKarma: async () => {
+      throw new Error('reddit is down');
+    },
+  });
+  await assert.rejects(processGifComment(GIF_EVENT, f.deps), /reddit is down/);
+  assert.deepEqual(f.removed, []);
+});
+
+test('the GIF karma limit is read from settings and starts at 0', () => {
+  assert.equal(parseConfig({}).gifKarmaBelow, 0);
+  assert.equal(parseConfig({ gifKarmaBelow: 25 }).gifKarmaBelow, 25);
+  assert.equal(parseConfig({ gifKarmaBelow: -5 }).gifKarmaBelow, -5);
+  assert.equal(wholeNumberError(25), undefined);
+  assert.equal(wholeNumberError(-5), undefined);
+  assert.ok(wholeNumberError(1.5));
+  assert.ok(wholeNumberError(undefined));
 });

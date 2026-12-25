@@ -33,6 +33,11 @@ export type Config = {
   crowdControlCommand: boolean;
   /** Remove a comment with a GIF and fewer words than this. 1 = only a GIF with no words, 0 = off. */
   gifMinWords: number;
+  /**
+   * Only remove GIF comments from users whose karma is strictly below this.
+   * Unlike the other limits it may be above 0, to include newcomers.
+   */
+  gifKarmaBelow: number;
 };
 
 export const DEFAULT_BAN_MESSAGE =
@@ -50,6 +55,7 @@ export const DEFAULT_CONFIG: Config = {
   exemptUsers: new Set(),
   crowdControlCommand: true,
   gifMinWords: 0,
+  gifKarmaBelow: 0,
 };
 
 /** Reddit's limit for a ban length, in days. */
@@ -109,6 +115,7 @@ export function parseConfig(raw: RawSettings): Config {
     ),
     crowdControlCommand: asBoolean(raw.crowdControlCommand, d.crowdControlCommand),
     gifMinWords: Math.max(0, Math.trunc(asNumber(asChoice(raw.gifMinWords), d.gifMinWords))),
+    gifKarmaBelow: asNumber(raw.gifKarmaBelow, d.gifKarmaBelow),
   };
 }
 
@@ -624,8 +631,8 @@ export type GifCommentEvent = Pick<CommentEvent, 'commentId' | 'authorName' | 's
 
 /**
  * Removes a comment that is a GIF with no words, or with fewer words than the
- * moderators ask for. It is about the comment and not the person, so karma
- * plays no part and it never bans. Returns true when removed.
+ * moderators ask for, when its author's karma is below the limit set for GIFs.
+ * It never bans. Returns true when removed.
  */
 export async function processGifComment(event: GifCommentEvent, deps: Deps): Promise<boolean> {
   const { commentId, authorName, subredditName } = event;
@@ -639,12 +646,16 @@ export async function processGifComment(event: GifCommentEvent, deps: Deps): Pro
   const config = await deps.getConfig();
   if (words >= config.gifMinWords || config.exemptUsers.has(author)) return false;
 
+  const karma = karmaFor((await deps.getKarma(authorName)) ?? {}, config.karmaSource);
+  if (karma >= config.gifKarmaBelow) return false;
+
   if (overridesIn(await deps.getModNotes(subredditName, authorName)).remove) return false;
   if (await deps.isModerator(subredditName, authorName)) return false;
   if (config.exemptApproved && (await deps.isApproved(subredditName, authorName))) return false;
   if (event.edited && (await deps.commentState(commentId)).hidden) return false;
 
-  const why = config.gifMinWords === 1 ? 'GIF with no words' : `GIF with fewer than ${config.gifMinWords} words`;
+  const gif = config.gifMinWords === 1 ? 'GIF with no words' : `GIF with fewer than ${config.gifMinWords} words`;
+  const why = `${gif}, subreddit karma ${karma} is below ${config.gifKarmaBelow}`;
   try {
     // Nothing is recorded: approving it is an ordinary review of that one comment.
     await deps.removeComment(commentId, `${REASON} ${why}`);
@@ -713,6 +724,11 @@ export function thresholdError(value: unknown): string | undefined {
   if (typeof value !== 'number' || !Number.isInteger(value)) return 'Enter a whole number.';
   if (value > 0) return 'Must be 0 or lower. 0 means "any negative karma".';
   return undefined;
+}
+
+/** The karma limit for GIF comments may be above 0. */
+export function wholeNumberError(value: unknown): string | undefined {
+  return Number.isInteger(value) ? undefined : 'Enter a whole number.';
 }
 
 export function durationError(value: unknown): string | undefined {

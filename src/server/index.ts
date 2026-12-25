@@ -30,6 +30,7 @@ import {
   processModAction,
   type Store,
   thresholdError,
+  wholeNumberError,
 } from './core.ts';
 
 const log = (message: string): void => console.log(`[crowd-boot] ${message}`);
@@ -193,7 +194,7 @@ async function crowdControlRemoval(body: OnCommentCreateRequest): Promise<boolea
   }
 }
 
-/** Removes a comment that is a GIF with too few words. True when removed. */
+/** Removes a low-karma user's comment that is a GIF with too few words. True when removed. */
 async function gifRemoval(body: OnCommentCreateRequest | OnCommentUpdateRequest, edited: boolean): Promise<boolean> {
   const { comment, author, subreddit } = body;
   try {
@@ -282,6 +283,7 @@ function validator(check: (value: unknown) => string | undefined) {
 }
 
 app.post('/internal/settings/validate-threshold', validator(thresholdError));
+app.post('/internal/settings/validate-whole-number', validator(wholeNumberError));
 app.post('/internal/settings/validate-duration', validator(durationError));
 
 createServer(app).listen(getServerPort());
