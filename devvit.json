@@ -106,13 +106,14 @@
       },
       "crowdControlCommand": {
         "type": "boolean",
-        "label": "Let a post's author turn on Crowd Control with !crowdcontrol",
-        "helpText": "When the author of a post comments !crowdcontrol on it, Crowd Control on that post is set to Strict, and Crowd Boot removes the comments it catches instead of letting them be collapsed.",
+        "label": "Allow the !crowdcontrol command",
+        "helpText": "When this is on, the author of a post can comment !crowdcontrol on it to set its Crowd Control to Strict. Crowd Boot then removes the comments it catches instead of letting them be collapsed.",
         "defaultValue": true
       },
       "crowdControlReply": {
         "type": "select",
         "label": "How to confirm that !crowdcontrol worked",
+        "helpText": "A post can only have one pinned comment, so pinning this one unpins any other.",
         "options": [
           {
             "label": "Reply to the !crowdcontrol comment",
