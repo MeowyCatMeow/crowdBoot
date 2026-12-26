@@ -110,6 +110,21 @@
         "helpText": "When the author of a post comments !crowdcontrol on it, Crowd Control on that post is set to Strict, and Crowd Boot removes the comments it catches instead of letting them be collapsed.",
         "defaultValue": true
       },
+      "crowdControlReply": {
+        "type": "select",
+        "label": "How to confirm that !crowdcontrol worked",
+        "options": [
+          {
+            "label": "Reply to the !crowdcontrol comment",
+            "value": "comment"
+          },
+          {
+            "label": "Comment on the post and pin it",
+            "value": "pinned"
+          }
+        ],
+        "defaultValue": "comment"
+      },
       "gifMinWords": {
         "type": "select",
         "label": "Remove GIF comments from low-karma users",

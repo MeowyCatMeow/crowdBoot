@@ -15,6 +15,9 @@ export type KarmaSource = 'combined' | 'comments';
  */
 export type CommentAction = 'filter' | 'report' | 'remove' | 'none';
 
+/** Where Crowd Boot says that "!crowdcontrol" worked: under that comment, or in a comment pinned to the post. */
+export type CrowdControlReply = 'comment' | 'pinned';
+
 export type Config = {
   karmaSource: KarmaSource;
   commentAction: CommentAction;
@@ -31,6 +34,7 @@ export type Config = {
   exemptUsers: Set<string>;
   /** Whether a post's author may comment "!crowdcontrol" to make Crowd Control strict on it. */
   crowdControlCommand: boolean;
+  crowdControlReply: CrowdControlReply;
   /** Remove a comment with a GIF and fewer words than this. 1 = only a GIF with no words, 0 = off. */
   gifMinWords: number;
   /**
@@ -54,6 +58,7 @@ export const DEFAULT_CONFIG: Config = {
   exemptApproved: true,
   exemptUsers: new Set(),
   crowdControlCommand: true,
+  crowdControlReply: 'comment',
   gifMinWords: 0,
   gifKarmaBelow: 0,
 };
@@ -114,6 +119,7 @@ export function parseConfig(raw: RawSettings): Config {
         .filter(Boolean)
     ),
     crowdControlCommand: asBoolean(raw.crowdControlCommand, d.crowdControlCommand),
+    crowdControlReply: asChoice(raw.crowdControlReply) === 'pinned' ? 'pinned' : 'comment',
     gifMinWords: Math.max(0, Math.trunc(asNumber(asChoice(raw.gifMinWords), d.gifMinWords))),
     gifKarmaBelow: asNumber(raw.gifKarmaBelow, d.gifKarmaBelow),
   };
@@ -197,7 +203,7 @@ const keys = {
   banned: (user: string) => `banned:${user.toLowerCase()}`,
   /** Crowd Boot removed this comment. The value is the author's username. */
   removed: (commentId: string) => `removed:${commentId}`,
-  /** The author of this post used "!crowdcontrol" on it. */
+  /** The author of this post used "!crowdcontrol" on it. The value is "1", or PINNED. */
   crowdControl: (postId: string) => `crowdcontrol:${postId}`,
 };
 
@@ -257,6 +263,8 @@ export type Deps = {
   caughtByCrowdControl(postId: string): Promise<{ commentId: string; authorName: string }[]>;
   /** Replies to a comment as Crowd Boot. */
   replyToComment(commentId: string, text: string): Promise<void>;
+  /** Comments on a post as Crowd Boot, and pins that comment to the top. */
+  pinOnPost(postId: string, text: string): Promise<void>;
   /** The app's own account name, so it never acts on itself. */
   appUsername?: string | undefined;
   /** The current time in milliseconds. Defaults to the real clock. */
@@ -492,7 +500,7 @@ export const CROWD_CONTROL_COMMAND = '!crowdcontrol';
 
 export type CrowdControlEvent = {
   postId: string;
-  /** The "!crowdcontrol" comment, which Crowd Boot replies to. */
+  /** The "!crowdcontrol" comment. */
   commentId: string;
   commentBody: string;
   /** Account IDs, with or without their "t2_" prefix. */
@@ -511,6 +519,9 @@ export const CROWD_CONTROL_REPLY =
  */
 export const CROWD_CONTROL_DAYS = 180;
 
+/** Recorded for a post that already has Crowd Boot's pinned comment. */
+const PINNED = 'pinned';
+
 /** The removal note on a comment removed for Crowd Control. */
 const CROWD_CONTROL_REMOVAL = "Crowd Boot: caught by Crowd Control after the post's author used !crowdcontrol";
 
@@ -522,12 +533,12 @@ const accountId = (id: string): string => id.replace(/^t2_/, '');
  * (OP), sets Crowd Control on that post to Strict, Reddit's highest level.
  * Crowd Boot removes the comments it catches instead of letting them be
  * collapsed: those already on the post now, and new ones as they arrive.
- * Anyone else's "!crowdcontrol" is ignored. Crowd Boot replies to say it is
- * on. Returns true when it was set.
+ * Anyone else's "!crowdcontrol" is ignored. Crowd Boot says it is on, in a
+ * reply or a pinned comment. Returns true when it was set.
  */
 export async function processCrowdControlCommand(
   event: CrowdControlEvent,
-  deps: CrowdControlDeps & Pick<Deps, 'strictCrowdControl' | 'replyToComment' | 'caughtByCrowdControl'>
+  deps: CrowdControlDeps & Pick<Deps, 'strictCrowdControl' | 'replyToComment' | 'pinOnPost' | 'caughtByCrowdControl'>
 ): Promise<boolean> {
   if (event.commentBody.trim().toLowerCase() !== CROWD_CONTROL_COMMAND) return false;
   const op = accountId(event.postAuthorId);
@@ -541,13 +552,7 @@ export async function processCrowdControlCommand(
     deps.log(`FAILED to set Crowd Control on post ${event.postId}: ${String(error)}`);
     return false;
   }
-  await remember(deps, keys.crowdControl(event.postId), '1', CROWD_CONTROL_DAYS);
-  try {
-    await deps.replyToComment(event.commentId, CROWD_CONTROL_REPLY);
-  } catch (error) {
-    // Crowd Control is on either way; only the confirmation is missing.
-    deps.log(`could not reply to ${event.commentId}: ${String(error)}`);
-  }
+  await confirmCrowdControl(event, config.crowdControlReply, deps);
   try {
     const caught = (await deps.caughtByCrowdControl(event.postId)).filter(
       ({ authorName }) => !config.exemptUsers.has(authorName.toLowerCase())
@@ -562,6 +567,31 @@ export async function processCrowdControlCommand(
     deps.log(`could not check the comments already on post ${event.postId}: ${String(error)}`);
   }
   return true;
+}
+
+/**
+ * Remembers the post, then says that Crowd Control is on. Never throws: it is
+ * on either way, and only the confirmation would be missing.
+ */
+async function confirmCrowdControl(
+  event: CrowdControlEvent,
+  where: CrowdControlReply,
+  deps: Pick<Deps, 'store' | 'log' | 'replyToComment' | 'pinOnPost'>
+): Promise<void> {
+  const key = keys.crowdControl(event.postId);
+  const before = await deps.store.get(key).catch(() => undefined);
+  await remember(deps, key, before ?? '1', CROWD_CONTROL_DAYS);
+  try {
+    if (where === 'comment') {
+      await deps.replyToComment(event.commentId, CROWD_CONTROL_REPLY);
+    } else if (before !== PINNED) {
+      // One pinned comment is enough, however often the author uses the command.
+      await deps.pinOnPost(event.postId, CROWD_CONTROL_REPLY);
+      await remember(deps, key, PINNED, CROWD_CONTROL_DAYS);
+    }
+  } catch (error) {
+    deps.log(`could not reply to ${event.commentId}: ${String(error)}`);
+  }
 }
 
 /** How many comments already on a post are removed at the same time. */

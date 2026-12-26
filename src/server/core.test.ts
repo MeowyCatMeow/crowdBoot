@@ -49,6 +49,7 @@ function fake(karma: Karma, overrides: Partial<Config> = {}, extra: Partial<Deps
   const reported: string[] = [];
   const crowdControlled: string[] = [];
   const replies: string[] = [];
+  const pins: string[] = [];
   const bans: BanRequest[] = [];
   const logs: string[] = [];
   const store = memoryStore();
@@ -97,12 +98,13 @@ function fake(karma: Karma, overrides: Partial<Config> = {}, extra: Partial<Deps
     collapsedByCrowdControl: async () => false,
     caughtByCrowdControl: async () => [],
     replyToComment: async (commentId, text) => void replies.push(`${commentId}: ${text}`),
+    pinOnPost: async (postId, text) => void pins.push(`${postId}: ${text}`),
     appUsername: 'crowd-boot',
     now: () => time,
     log: (message) => void logs.push(message),
     ...extra,
   };
-  return { deps, removed, filtered, reported, crowdControlled, replies, bans, logs, store, notes, modAction, wait };
+  return { deps, removed, filtered, reported, crowdControlled, replies, pins, bans, logs, store, notes, modAction, wait };
 }
 
 const START = 1_700_000_000_000;
@@ -697,6 +699,7 @@ test("the post's author can set its Crowd Control to Strict with !crowdcontrol",
   assert.deepEqual(f.crowdControlled, ['t3_post']);
   assert.match(f.logs.join(' '), /set its Crowd Control to Strict/);
   assert.deepEqual(f.replies, [`t1_command: ${CROWD_CONTROL_REPLY}`]);
+  assert.deepEqual(f.pins, [], 'pinning is a choice, not the default');
 });
 
 test('the reply says Crowd Control is on, without the contact-the-moderators line', () => {
@@ -1016,4 +1019,57 @@ test('the GIF karma limit is read from settings and starts at 0', () => {
   assert.equal(wholeNumberError(-5), undefined);
   assert.ok(wholeNumberError(1.5));
   assert.ok(wholeNumberError(undefined));
+});
+
+const PIN = { crowdControlReply: 'pinned' } as const;
+
+test('the !crowdcontrol confirmation can be pinned to the post instead of a reply', async () => {
+  const f = fake({}, PIN, { ...collapsed, caughtByCrowdControl: async () => already(2) });
+  assert.equal(await processCrowdControlCommand(COMMAND, f.deps), true);
+  assert.deepEqual(f.pins, [`t3_post: ${CROWD_CONTROL_REPLY}`]);
+  assert.deepEqual(f.replies, []);
+  assert.deepEqual(f.removed, ['t1_old0', 't1_old1'], 'caught comments are still removed');
+  assert.equal(await processCrowdControlRemoval(CAUGHT, f.deps), true, 'new ones too');
+  assert.equal(f.store.ttls.get('crowdcontrol:t3_post'), CROWD_CONTROL_DAYS);
+});
+
+test('using !crowdcontrol again does not pin a second comment, but still clears caught comments', async () => {
+  const f = fake({}, PIN, { caughtByCrowdControl: async () => already(1) });
+  await processCrowdControlCommand(COMMAND, f.deps);
+  assert.equal(await processCrowdControlCommand({ ...COMMAND, commentId: 't1_again' }, f.deps), true);
+  assert.equal(f.pins.length, 1);
+  assert.deepEqual(f.removed, ['t1_old0', 't1_old0']);
+  await processCrowdControlCommand({ ...COMMAND, postId: 't3_other' }, f.deps);
+  assert.equal(f.pins.length, 2, 'another post gets its own');
+});
+
+test('a post that got a reply before the choice was changed can still get a pinned comment', async () => {
+  const f = fake({}, PIN);
+  f.store.data.set('crowdcontrol:t3_post', '1');
+  await processCrowdControlCommand(COMMAND, f.deps);
+  assert.equal(f.pins.length, 1);
+});
+
+test('if the pinned comment fails, Crowd Control is still on and the next try pins it', async () => {
+  let down = true;
+  const pinned: string[] = [];
+  const f = fake({}, PIN, {
+    ...collapsed,
+    pinOnPost: async (postId) => {
+      if (down) throw new Error('reddit is down');
+      pinned.push(postId);
+    },
+  });
+  assert.equal(await processCrowdControlCommand(COMMAND, f.deps), true);
+  assert.match(f.logs.join(' '), /could not reply to t1_command/);
+  assert.equal(await processCrowdControlRemoval(CAUGHT, f.deps), true);
+  down = false;
+  await processCrowdControlCommand(COMMAND, f.deps);
+  assert.deepEqual(pinned, ['t3_post']);
+});
+
+test('the way to confirm !crowdcontrol is read from settings, and is a reply by default', () => {
+  assert.equal(parseConfig({}).crowdControlReply, 'comment');
+  assert.equal(parseConfig({ crowdControlReply: ['pinned'] }).crowdControlReply, 'pinned');
+  assert.equal(parseConfig({ crowdControlReply: 'something else' }).crowdControlReply, 'comment');
 });

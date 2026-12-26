@@ -106,6 +106,15 @@ const deps: Deps = {
   replyToComment: async (commentId, text) => {
     await reddit.submitComment({ id: commentId as `t1_${string}`, text });
   },
+  pinOnPost: async (postId, text) => {
+    const comment = await reddit.submitComment({ id: postId as `t3_${string}`, text });
+    try {
+      await comment.distinguish(true);
+    } catch (error) {
+      // The comment is there and says the same thing, only not at the top.
+      log(`could not pin ${comment.id}: ${String(error)}`);
+    }
+  },
   collapsedByCrowdControl: async (commentId) =>
     (await reddit.getCommentById(commentId as `t1_${string}`)).collapsedBecauseCrowdControl,
   caughtByCrowdControl: async (postId) => {
